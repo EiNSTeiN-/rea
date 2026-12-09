@@ -1091,6 +1091,102 @@ describe("MIPS32 shared-image profile", () => {
   );
 });
 
+describe("o32 MIPS ELF with a GNU FP declaration and no ABI flags record", () => {
+  it.each([
+    [2, 0x70001005, 1, "little", "elf32-exec-o32-arch32r2-standard"],
+    [2, 0x70001001, 5, "big", "elf32-exec-o32-arch32r2-standard"],
+    [3, 0x70001007, 3, "little", "elf32-dyn-o32-arch32r2-standard"],
+    [1, 0x70001001, 1, "big", "elf32-rel-o32-arch32r2-standard"],
+    [1, 0x50001001, 3, "little", "elf32-rel-o32-arch32-standard"],
+  ] as const)(
+    "commits metadata and storage for ELF type %i, flags %i, FP ABI %i, %s endian",
+    async (type, flags, fpAbi, byteOrder, lane) => {
+      const ghidra = new GhidraProvider(config, silentLogger, {}, host);
+      const metadata = {
+        type,
+        flags,
+        byteOrder,
+        abiFlags: null,
+        gnuAttributes: { fpAbi, msa: null },
+      };
+      const binary = type === 3 ? library(metadata) : target(metadata);
+      expect(ghidra.inspectTargetSupport(binary).status).toBe("supported");
+      const { profile, client } = await session(
+        binary,
+        fpAbi === 3 ? report : undefined,
+      );
+      expect(profile.parameters).toMatchObject({
+        language_id: `MIPS:${byteOrder === "little" ? "LE" : "BE"}:32:default`,
+        compiler_spec_id: "default",
+        mips_support_lane: lane,
+        mips_abi_basis: "declared-o32-header",
+        mips_fp_abi_basis: "gnu-attribute",
+        mips_elf: { abi_flags: null, gnu_attributes: { fp_abi: fpAbi } },
+      });
+      expect(profile.parameters.mips_soft_float_storage).toBe(
+        fpAbi === 3 ? "o32-soft-float-prototype-v1" : undefined,
+      );
+      const health = await client.execute("health", {});
+      if (!health.ok) throw health.error;
+      expect(health.value.limitations).toContainEqual(
+        expect.stringContaining(
+          "GNU attribute supplies the floating-point ABI",
+        ),
+      );
+      expect(
+        health.value.limitations.some((line) =>
+          line.includes("FPXX attribute permits either"),
+        ),
+      ).toBe(fpAbi === 5);
+      expect(
+        ghidraMipsProfileMismatchReason(
+          binary,
+          { ...profile.parameters, mips_fp_abi_basis: undefined },
+          false,
+        ),
+      ).toContain("different target");
+    },
+  );
+
+  it.each([
+    [{ gnuAttributes: null }, "explicit, supported GNU"],
+    [{ gnuAttributes: { fpAbi: 0, msa: null } }, "explicit, supported GNU"],
+    [{ gnuAttributes: { fpAbi: 6, msa: null } }, "GNU floating-point ABI"],
+    [{ gnuAttributes: { fpAbi: 1, msa: 1 } }, "GNU MIPS MSA"],
+    [{ flags: 0x70001045 }, "explicit, supported GNU"],
+    [{ flags: 0x70001105 }, "explicit, supported GNU"],
+    [{ flags: 0x70001205 }, "EF_MIPS_FP64"],
+    [{ flags: 0x70001405 }, "EF_MIPS_NAN2008"],
+    [{ flags: 0x74001005 }, "outside this standard-instruction"],
+    [
+      {
+        limitations: [
+          { kind: "unexamined_declarations", message: "unread declarations" },
+        ],
+      },
+      "inspection is incomplete",
+    ],
+  ] satisfies [Partial<MipsElfMetadata>, string][])(
+    "refuses incomplete or unverified declarations %j",
+    (change, reason) => {
+      const ghidra = new GhidraProvider(config, silentLogger, {}, host);
+      expect(
+        ghidra.inspectTargetSupport(
+          target({
+            flags: 0x70001005,
+            abiFlags: null,
+            gnuAttributes: { fpAbi: 1, msa: null },
+            ...change,
+          }),
+        ),
+      ).toMatchObject({
+        status: "unsupported",
+        reason: expect.stringContaining(reason),
+      });
+    },
+  );
+});
+
 describe("soft-float MIPS storage", () => {
   it("commits the soft-float o32 policy and reports its session outcome", async () => {
     const soft = target(softFloat);

@@ -58,6 +58,7 @@ import {
   ghidraMipsProfileMismatchReason,
   GHIDRA_MIPS_SOFT_FLOAT_STORAGE,
   ghidraMips1Limitations,
+  ghidraMipsGnuFloatLimitations,
   ghidraMipsSoftFloatFailure,
   ghidraMipsElfImageBase,
   ghidraMipsElfImageBaseCommitment,
@@ -649,7 +650,9 @@ export const createGhidraProviderClient = (input: {
       : []),
     // Admission to this basis already required an inspected absence of the
     // ABI flags record, so the profile basis alone decides the limitation.
-    ...(committedProfile.parameters.mips_abi_basis === "declared-o32-header"
+    ...ghidraMipsGnuFloatLimitations(target),
+    ...(committedProfile.parameters.mips_abi_basis === "declared-o32-header" &&
+    committedProfile.parameters.mips_fp_abi_basis === undefined
       ? [
           "The ELF header declares o32. No ABI flags record was found; the default compiler specification does not verify floating-point argument or return storage.",
         ]
