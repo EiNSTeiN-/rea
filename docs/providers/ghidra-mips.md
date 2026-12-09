@@ -86,8 +86,10 @@ format](https://sourceware.org/binutils/docs/as/Object-Attributes-v1.html) and
 [GNU MIPS tag definitions](https://sourceware.org/binutils/docs/as/GNU-Object-Attributes.html)
 are the format references. The MSA tag describes the vector
 argument ABI, while the ABI flags ASE field describes instruction-set
-extensions; REA does not treat those as interchangeable. The 128-bit MSA
-argument ABI and unknown nonzero MSA values remain unsupported. Without a
+extensions. In GNU-attribute-backed MIPS32r2 files, a 128-bit MSA declaration
+permits scalar analysis. Evidence identifies the vector calling convention and
+MSA or vendor-specific SIMD instructions as outside the scalar Ghidra model.
+Unknown nonzero MSA values remain unsupported. Without a
 separate ABI flags record, the legacy executable profiles accept absent, `ANY`
 (0), double precision (1), or FPXX (5) attributes. The GNU-attribute-backed
 profiles below use the explicit declaration to select the storage model. Parsed values are retained in the MIPS analysis profile.
@@ -191,7 +193,9 @@ npm run verify:ghidra:mips-shared
 A third profile admits plain MIPS32 position-independent shared libraries
 (`ET_DYN` with no ASE encoding flag) in either byte order, with explicit o32
 and MIPS32r2 and the same ABI flags record requirements as the executable lane.
-Images declaring `PT_INTERP` or `DF_1_PIE` require separate verification. As for MIPS16, source
+Images declaring `DF_1_PIE`, or `PT_INTERP` without `DT_SONAME`, require
+separate verification. A shared library declaring both an interpreter and a
+SONAME uses the shared-library model. As for MIPS16, source
 inspection must examine the complete dynamic relocation declarations. This
 profile verifies `R_MIPS_NONE`, symbol-index-zero and symbol-bearing
 `R_MIPS_REL32`, and the TLS loader slots `R_MIPS_TLS_DTPMOD32`,

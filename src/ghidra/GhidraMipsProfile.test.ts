@@ -1002,6 +1002,38 @@ describe("MIPS32 shared-image profile", () => {
       },
     });
   });
+  it("admits a library carrying both an interpreter and a SONAME without admitting PIE", async () => {
+    const sharedLoad = {
+      status: "complete",
+      declaresSoname: true,
+      relocationCount: 0,
+      relocationTypes: [],
+      symbolRelativeCount: 0,
+      loadAddresses: [{ headerIndex: 0, virtualAddress: 0 }],
+      prelinkBase: null,
+    } as const;
+    const value = library({ hasInterpreter: true, sharedLoad });
+    const { profile, client } = await session(value, undefined);
+    expect(profile.parameters.mips_elf).toMatchObject({
+      has_interpreter: true,
+      shared_load: { declares_soname: true },
+    });
+    const health = await client.execute("health", {});
+    if (!health.ok) throw health.error;
+    expect(health.value.limitations).toContainEqual(
+      expect.stringContaining("both PT_INTERP and DT_SONAME"),
+    );
+    const ghidra = new GhidraProvider(config, silentLogger, {}, host);
+    expect(
+      ghidra.inspectTargetSupport(
+        library({
+          hasInterpreter: true,
+          sharedLoad: { ...sharedLoad, declaresPie: true },
+        }),
+      ).status,
+    ).toBe("unsupported");
+  });
+
   it("reports GOT and TLS limitations only when TLS slots are declared", async () => {
     const withTls = await session(library(), undefined);
     const health = await withTls.client.execute("health", {});
@@ -1148,11 +1180,32 @@ describe("o32 MIPS ELF with a GNU FP declaration and no ABI flags record", () =>
     },
   );
 
+  it("admits scalar analysis of MSA-declaring r2 images with an explicit vector limitation", async () => {
+    const value = target({
+      flags: 0x70001005,
+      abiFlags: null,
+      gnuAttributes: { fpAbi: 1, msa: 1 },
+    });
+    const { profile, client } = await session(value, undefined);
+    expect(profile.parameters.mips_elf).toMatchObject({
+      gnu_attributes: { fp_abi: 1, msa: 1 },
+    });
+    const health = await client.execute("health", {});
+    if (!health.ok) throw health.error;
+    expect(health.value.limitations).toContainEqual(
+      expect.stringContaining("Vector argument and return storage"),
+    );
+  });
+
   it.each([
     [{ gnuAttributes: null }, "explicit, supported GNU"],
     [{ gnuAttributes: { fpAbi: 0, msa: null } }, "explicit, supported GNU"],
     [{ gnuAttributes: { fpAbi: 6, msa: null } }, "GNU floating-point ABI"],
-    [{ gnuAttributes: { fpAbi: 1, msa: 1 } }, "GNU MIPS MSA"],
+    [{ gnuAttributes: { fpAbi: 1, msa: 2 } }, "GNU MIPS MSA"],
+    [
+      { flags: 0x50001005, gnuAttributes: { fpAbi: 1, msa: 1 } },
+      "GNU MIPS MSA",
+    ],
     [{ flags: 0x70001045 }, "explicit, supported GNU"],
     [{ flags: 0x70001105 }, "explicit, supported GNU"],
     [{ flags: 0x70001205 }, "EF_MIPS_FP64"],

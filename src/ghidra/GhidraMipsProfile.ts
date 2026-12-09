@@ -33,6 +33,7 @@ import {
 const MIPS_FP_ABI_DOUBLE = 1;
 const MIPS_FP_ABI_SOFT = 3;
 const MIPS_FP_ABI_FPXX = 5;
+const MIPS_MSA_ABI_128 = 1;
 const MIPS_ET_REL = 1;
 const MIPS_ET_EXEC = 2;
 const MIPS_ET_DYN = 3;
@@ -82,13 +83,15 @@ const recordlessO32FloatAbi = (
     (metadata.limitations?.length ?? 0) !== 0 ||
     (flags & (EF_MIPS_ABI | EF_MIPS_ARCH_ASE | EF_MIPS_MACH)) !==
       EF_MIPS_ABI_O32 ||
-    (flags & EF_MIPS_LOW_OPTIONS & ~DECLARED_O32_OPTIONS) !== 0 ||
-    (gnuAttributes?.msa != null && gnuAttributes.msa !== 0)
+    (flags & EF_MIPS_LOW_OPTIONS & ~DECLARED_O32_OPTIONS) !== 0
   )
     return undefined;
 
   const fpAbi = gnuAttributes?.fpAbi;
   const arch = flags & EF_MIPS_ARCH;
+  const msa = gnuAttributes?.msa ?? 0;
+  if (msa !== 0 && (arch !== EF_MIPS_ARCH_32R2 || msa !== MIPS_MSA_ABI_128))
+    return undefined;
   if (
     arch === EF_MIPS_ARCH_32 &&
     metadata.type === MIPS_ET_REL &&
@@ -190,7 +193,12 @@ export const ghidraMipsGnuAttributesUnsupportedReason = (
   if (attributes === undefined)
     return "GNU MIPS ABI attribute inspection is unavailable; provider selection cannot treat it as absent.";
   if (attributes === null) return null;
-  if (attributes.msa !== null && attributes.msa !== 0)
+  if (
+    attributes.msa !== null &&
+    attributes.msa !== 0 &&
+    (attributes.msa !== MIPS_MSA_ABI_128 ||
+      recordlessO32FloatAbi(metadata) === undefined)
+  )
     return "The GNU MIPS MSA ABI attribute declares an unsupported or unknown vector argument ABI.";
   if (
     metadata.abiFlags === null &&
@@ -215,11 +223,14 @@ export const ghidraMipsUnsupportedReason = (
     return "MIPS analysis requires ELF header metadata; a family name alone does not select an ISA or ABI.";
   const shared = isGhidraMips16SharedTarget(target);
   const standardShared = isGhidraMipsStandardSharedTarget(target);
+  const dynamic = metadata.sharedLoad;
+  // Some GNU/uClibc shared objects declare an interpreter as well as a SONAME.
+  // Preserve both facts. An explicit PIE marker still takes precedence.
   if (
     standardShared &&
-    (metadata.hasInterpreter === true ||
-      (metadata.sharedLoad?.status === "complete" &&
-        metadata.sharedLoad.declaresPie === true))
+    dynamic?.status === "complete" &&
+    (dynamic.declaresPie === true ||
+      (metadata.hasInterpreter === true && dynamic.declaresSoname !== true))
   )
     return "MIPS32 position-independent executables need separate load verification; this lane verifies shared libraries.";
   if (metadata.elfClass !== 32)
@@ -438,6 +449,11 @@ export const ghidraMipsGnuFloatLimitations = (
   if (fpAbi === undefined) return [];
   return [
     "The ELF header declares o32 and the GNU attribute supplies the floating-point ABI. No MIPS ABI flags record was present; register sizes and ISA extensions that only that record would declare remain unrecorded.",
+    ...(target.mips.gnuAttributes?.msa === MIPS_MSA_ABI_128
+      ? [
+          "The GNU attributes declare the 128-bit MIPS SIMD Architecture (MSA) ABI. Ghidra uses its scalar MIPS32 language and compiler specification here. Vector argument and return storage, MSA instructions, and vendor-specific SIMD instructions are outside this analysis model.",
+        ]
+      : []),
     ...(fpAbi === MIPS_FP_ABI_FPXX
       ? [
           "The GNU FPXX attribute permits either floating-point register mode. Ghidra models FPXX with the standard 32-bit register mode for this analysis; the runtime mode is unspecified.",
@@ -481,6 +497,13 @@ export const ghidraMipsSharedLimitations = (
   return [
     "MIPS32 shared ELF: REA loads the image at its ELF link base, so returned addresses equal the addresses readelf and objdump report, not a process's runtime addresses. The source bytes remain unchanged; inspect_native_load_image retains original relocation bytes, loaded memory bytes and provider relocation status.",
     "Ghidra fills local and global GOT entries itself; global entries for undefined symbols point at the EXTERNAL block, or at an imported function's .MIPS.stubs lazy-binding stub, so calls through them name the imported function without resolving its defining image. External GOT bindings remain unverified without their defining images.",
+    ...(target.mips.hasInterpreter === true &&
+    load?.status === "complete" &&
+    load.declaresSoname === true
+      ? [
+          "This ELF declares both PT_INTERP and DT_SONAME. Analysis uses the shared-library mapping at its link base. The interpreter and process startup are outside this static model.",
+        ]
+      : []),
     ...(load?.status === "complete" &&
     load.relocationTypes.some((type) => MIPS_TLS_RELOCATIONS.has(type))
       ? [
@@ -557,6 +580,10 @@ export const ghidraMipsProfileParameters = (
       byte_order: target.mips.byteOrder,
       type: target.mips.type,
       flags: target.mips.flags,
+      ...(target.mips.type === MIPS_ET_DYN &&
+      target.mips.hasInterpreter === true
+        ? { has_interpreter: true }
+        : {}),
       ...(target.mips.limitations === undefined
         ? {}
         : {
@@ -598,6 +625,12 @@ export const ghidraMipsProfileParameters = (
               target.mips.sharedLoad.status === "complete"
                 ? {
                     status: "complete",
+                    ...(target.mips.sharedLoad.declaresSoname === true
+                      ? { declares_soname: true }
+                      : {}),
+                    ...(target.mips.sharedLoad.declaresPie === true
+                      ? { declares_pie: true }
+                      : {}),
                     relocation_count: target.mips.sharedLoad.relocationCount,
                     relocation_types: [
                       ...target.mips.sharedLoad.relocationTypes,
